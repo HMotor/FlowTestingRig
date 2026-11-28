@@ -1,0 +1,15 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# PyInstaller output
+build/
+dist/
+
+# Editor settings
+.vscode/
+.idea/
+
+# Run data (kept in Documents\Flow Rig Runs, but just in case)
+*.csv
