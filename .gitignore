@@ -3,9 +3,16 @@
 __pycache__/
 *.pyc
 
-# PyInstaller output
+# PyInstaller and Inno Setup output
 build/
 dist/
+Output/
+
+# Code-signing certificates and keys (never upload these)
+*.pfx
+*.p12
+*.cer
+*.key
 
 # Editor settings
 .vscode/
