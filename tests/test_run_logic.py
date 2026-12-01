@@ -48,7 +48,7 @@ class Feeder:
         self.diff_v = 1.0    # disconnected differential sensor (0 gauge)
         self.abs_v = 5.06    # disconnected absolute sensor (ambient)
 
-    def feed(self, seconds: float, flow: float = 100.0) -> bool:
+    def feed(self, seconds: float, flow: float | None = 100.0) -> bool:
         logged = False
         steps = round(seconds / 0.1)
         for _ in range(steps):
@@ -65,7 +65,7 @@ class Feeder:
                 logged = True
         return logged
 
-    def hold_on_target(self, flow: float = 100.0) -> bool:
+    def hold_on_target(self, flow: float | None = 100.0) -> bool:
         step = self.session.current_step
         if step.sensor == DIFFERENTIAL:
             self.diff_v = step.target_voltage_v * (1 + INSIDE)
@@ -309,6 +309,25 @@ class ResultsTests(unittest.TestCase):
         self.assertIsNone(loaded.rows[1].mass_flow_slpm)
         self.assertIsNone(loaded.rows[1].temperature_1_c)
 
+
+    def test_run_without_flow_meter_writes_dashes(self) -> None:
+        """No flow meter: the run still logs and saves, with '-' for mass flow."""
+        session = RunSession("NoFlow", P_A, planned_steps(), datetime(2026, 12, 1, 9, 0, 0))
+        feeder = Feeder(session)
+        self.assertTrue(feeder.hold_on_target(flow=None))   # step 1 logged
+        result = result_from_session(session)
+        lines = to_tsv(result).split('\r\n')
+        first = lines[5].split('\t')
+        second = lines[6].split('\t')
+        self.assertNotEqual(first[4], "")        # differential voltage logged
+        self.assertEqual(first[5], "21.50")      # T1 still recorded
+        self.assertEqual(first[7], "-")          # mass flow not connected
+        self.assertEqual(second[4:], ["", "", "", ""])   # step 2 not logged: blank
+        with tempfile.TemporaryDirectory() as directory:
+            loaded = load_csv(save_csv(result, Path(directory)))
+        self.assertTrue(loaded.rows[0].logged)
+        self.assertIsNone(loaded.rows[0].mass_flow_slpm)
+        self.assertFalse(loaded.rows[1].logged)
 
 if __name__ == "__main__":
     unittest.main()

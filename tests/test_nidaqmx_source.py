@@ -97,5 +97,100 @@ class NidaqmxSourceTests(unittest.TestCase):
             task.close.assert_called_once()
 
 
+class OptionalInputTests(unittest.TestCase):
+    """T1, T2 and mass flow may be missing; the pressures may not."""
+
+    def tearDown(self) -> None:
+        patch.stopall()
+
+    def test_missing_flow_channel_still_reads_pressures(self) -> None:
+        tasks = make_tasks()
+        # The differential task has no Voltage_0 channel at all.
+        tasks["DiffPressure_5005"].channel_names = ["Voltage"]
+        tasks["DiffPressure_5005"].read = Mock(return_value=[1.0, 1.2])
+        patched_persisted_task(tasks)
+        source = NidaqmxDataSource(CONFIGURATION)
+        sample = source.read_sample()
+        source.close()
+
+        self.assertAlmostEqual(sample.differential_voltage_v, 1.1)
+        self.assertAlmostEqual(sample.absolute_voltage_v, 5.1)
+        self.assertAlmostEqual(sample.temperature_1_c, 23.1)
+        self.assertIsNone(sample.mass_flow_voltage_v)
+        self.assertIn("Voltage_0", source.not_connected["mass_flow_meter"])
+
+    def test_optional_task_that_will_not_load(self) -> None:
+        tasks = make_tasks()
+        del tasks["Temperatures"]
+        persisted_task = patch("acquisition.nidaqmx_source.PersistedTask").start()
+
+        def load(name):
+            if name not in tasks:
+                raise RuntimeError("task not found in NI MAX")
+            return Mock(load=Mock(return_value=tasks[name]))
+
+        persisted_task.side_effect = load
+        source = NidaqmxDataSource(CONFIGURATION)
+        sample = source.read_sample()
+        source.close()
+
+        self.assertIsNone(sample.temperature_1_c)
+        self.assertIsNone(sample.temperature_2_c)
+        self.assertAlmostEqual(sample.mass_flow_voltage_v, 0.5)
+        self.assertIn("Temperatures", source.not_connected["thermocouple_1"])
+
+    def test_optional_task_failing_while_running_is_dropped(self) -> None:
+        tasks = make_tasks()
+        tasks["Temperatures"].read = Mock(side_effect=RuntimeError("card removed"))
+        patched_persisted_task(tasks)
+        source = NidaqmxDataSource(CONFIGURATION)
+        first = source.read_sample()
+        second = source.read_sample()
+        source.close()
+
+        for sample in (first, second):
+            self.assertIsNone(sample.temperature_1_c)
+            self.assertAlmostEqual(sample.differential_voltage_v, 1.1)
+        self.assertIn("card removed", source.not_connected["thermocouple_2"])
+        tasks["Temperatures"].close.assert_called_once()
+
+    def test_blank_flow_task_name_is_not_connected(self) -> None:
+        tasks = make_tasks()
+        patched_persisted_task(tasks)
+        configuration = dict(CONFIGURATION)
+        configuration["mass_flow_meter"] = {"task_name": "", "channel": ""}
+        source = NidaqmxDataSource(configuration)
+        sample = source.read_sample()
+        source.close()
+        self.assertIsNone(sample.mass_flow_voltage_v)
+        self.assertAlmostEqual(sample.differential_voltage_v, 1.1)
+
+    def test_missing_pressure_channel_still_stops(self) -> None:
+        tasks = make_tasks()
+        patched_persisted_task(tasks)
+        configuration = dict(CONFIGURATION)
+        configuration["absolute_pressure"] = {
+            "task_name": "AbsPressure_Module9_01",
+            "channel": "Nope",
+        }
+        source = NidaqmxDataSource(configuration)
+        with self.assertRaisesRegex(ValueError, "Nope"):
+            source.read_sample()
+        # Tasks opened before the failure are released; later ones never opened.
+        tasks["DiffPressure_5005"].close.assert_called_once()
+        tasks["AbsPressure_Module9_01"].close.assert_called_once()
+        tasks["Temperatures"].start.assert_not_called()
+
+    def test_connection_test_marks_optional_inputs(self) -> None:
+        tasks = make_tasks()
+        tasks["DiffPressure_5005"].channel_names = ["Voltage"]
+        tasks["DiffPressure_5005"].read = Mock(return_value=[1.0, 1.2])
+        patched_persisted_task(tasks)
+        patch("acquisition.nidaqmx_source.list_devices", return_value=[]).start()
+        results = run_connection_test(CONFIGURATION)
+        self.assertTrue(results["mass_flow_meter"].startswith("Not connected (optional)"))
+        self.assertIn("Voltage = 1.1", results["differential_pressure"])
+
+
 if __name__ == "__main__":
     unittest.main()

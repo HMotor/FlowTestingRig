@@ -8,6 +8,11 @@ Two kinds of task exist on the rig:
 * On-demand tasks (Temperatures on the PXIe-4353). Each read blocks for about
   0.12 s, so these are read continuously in a background thread and the most
   recent value is used. That keeps the pressure readings at the full poll rate.
+
+The two pressure inputs are required: if either cannot be read, acquisition
+stops with an error. The other inputs are optional: if one has no task name,
+its task cannot be loaded, its channel is not in the task, or its task fails
+while running, it is reported as None ("not connected") and the rest carry on.
 """
 
 import threading
@@ -25,10 +30,13 @@ from acquisition.data_source import SensorSample
 REQUIRED_ROLES = (
     "differential_pressure",
     "absolute_pressure",
+)
+OPTIONAL_ROLES = (
     "thermocouple_1",
     "thermocouple_2",
     "mass_flow_meter",
 )
+ALL_ROLES = REQUIRED_ROLES + OPTIONAL_ROLES
 
 FIRST_READ_TIMEOUT_S = 30.0      # generous, the 4353 temperature card is slow
 ON_DEMAND_READ_TIMEOUT_S = 10.0
@@ -114,14 +122,19 @@ def resolve_channel_index(
 
 def _group_roles_by_task(
     tasks: Mapping[str, Mapping[str, str]],
-) -> dict[str, list[str]]:
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Return ({task name: roles}, {optional role with no task: reason})."""
     roles_by_task: dict[str, list[str]] = {}
-    for role in REQUIRED_ROLES:
+    not_connected: dict[str, str] = {}
+    for role in ALL_ROLES:
         task_name = str(tasks.get(role, {}).get("task_name", "")).strip()
         if not task_name:
-            raise ValueError(f"No NI MAX task configured for {role}.")
+            if role in REQUIRED_ROLES:
+                raise ValueError(f"No NI MAX task configured for {role}.")
+            not_connected[role] = "no NI MAX task configured"
+            continue
         roles_by_task.setdefault(task_name, []).append(role)
-    return roles_by_task
+    return roles_by_task, not_connected
 
 
 class _TaskReader:
@@ -213,17 +226,30 @@ class NidaqmxDataSource:
         }
         self._readers: dict[str, _TaskReader] = {}
         self._channel_of_role: dict[str, tuple[str, int]] = {}
+        # Optional inputs that could not be read, with the reason.
+        self.not_connected: dict[str, str] = {}
 
     @property
     def name(self) -> str:
         return "NI-DAQmx"
 
     def read_sample(self) -> SensorSample:
-        """Combine the latest reading of every configured channel."""
+        """Combine the latest reading of every connected channel."""
         self._ensure_tasks_started()
-        values = {name: reader.values() for name, reader in self._readers.items()}
+        values: dict[str, object] = {}
+        for task_name, reader in list(self._readers.items()):
+            try:
+                values[task_name] = reader.values()
+            except Exception as error:
+                roles = self._roles_of_task(task_name)
+                if any(role in REQUIRED_ROLES for role in roles):
+                    raise
+                # Only optional inputs on this task: drop it and carry on.
+                self._drop_task(task_name, describe_error(error))
 
-        def channel_value(role: str) -> float:
+        def channel_value(role: str) -> float | None:
+            if role not in self._channel_of_role:
+                return None
             task_name, index = self._channel_of_role[role]
             return float(values[task_name][index])
 
@@ -236,29 +262,77 @@ class NidaqmxDataSource:
             mass_flow_voltage_v=channel_value("mass_flow_meter"),
         )
 
+    def _roles_of_task(self, task_name: str) -> list[str]:
+        return [
+            role
+            for role, (name, _index) in self._channel_of_role.items()
+            if name == task_name
+        ]
+
+    def _drop_task(self, task_name: str, reason: str) -> None:
+        """Stop using a task that only feeds optional inputs."""
+        for role in self._roles_of_task(task_name):
+            del self._channel_of_role[role]
+            self.not_connected[role] = reason
+        reader = self._readers.pop(task_name, None)
+        if reader is not None:
+            try:
+                reader.close()
+            except Exception:
+                pass
+
     def _ensure_tasks_started(self) -> None:
         if self._readers:
             return
-        roles_by_task = _group_roles_by_task(self._task_configuration)
+        roles_by_task, self.not_connected = _group_roles_by_task(
+            self._task_configuration
+        )
         try:
             for task_name, roles in roles_by_task.items():
-                reader = _TaskReader(task_name, PersistedTask(task_name).load())
-                self._readers[task_name] = reader
-                for role in roles:
-                    channel = str(self._task_configuration[role].get("channel", ""))
-                    self._channel_of_role[role] = (
-                        task_name,
-                        resolve_channel_index(
-                            task_name, reader.channel_names, channel
-                        ),
-                    )
-                reader.start()
+                self._start_task(task_name, roles)
         except Exception:
             try:
                 self.close()
             except Exception:
                 pass
             raise
+
+    def _start_task(self, task_name: str, roles: list[str]) -> None:
+        """Load and start one task. Failures only stop a required input."""
+        required = any(role in REQUIRED_ROLES for role in roles)
+        try:
+            task = PersistedTask(task_name).load()
+        except Exception as error:
+            if required:
+                raise
+            for role in roles:
+                self.not_connected[role] = (
+                    f"could not load task {task_name!r}: {describe_error(error)}"
+                )
+            return
+        reader = _TaskReader(task_name, task)
+        self._readers[task_name] = reader
+        for role in roles:
+            channel = str(self._task_configuration[role].get("channel", ""))
+            try:
+                index = resolve_channel_index(task_name, reader.channel_names, channel)
+            except ValueError as error:
+                if role in REQUIRED_ROLES:
+                    raise
+                self.not_connected[role] = str(error)
+                continue
+            self._channel_of_role[role] = (task_name, index)
+        if not self._roles_of_task(task_name):
+            # None of this task's channels are used: release it straight away.
+            self._readers.pop(task_name)
+            task.close()
+            return
+        try:
+            reader.start()
+        except Exception as error:
+            if required:
+                raise
+            self._drop_task(task_name, describe_error(error))
 
     def close(self) -> None:
         """Stop reader threads and release every NI task."""
@@ -301,7 +375,7 @@ def run_connection_test(
         results["devices"] = f"could not list devices: {describe_error(error)}"
 
     roles_by_task: dict[str, list[str]] = {}
-    for role in REQUIRED_ROLES:
+    for role in ALL_ROLES:
         task_name = str(tasks.get(role, {}).get("task_name", "")).strip()
         if task_name:
             roles_by_task.setdefault(task_name, []).append(role)
@@ -347,4 +421,10 @@ def run_connection_test(
             except Exception as error:
                 for role in roles:
                     results.setdefault(role, f"Failed to close task: {describe_error(error)}")
+
+    # Optional inputs are not needed for a run: say so instead of "Failed".
+    for role in OPTIONAL_ROLES:
+        message = results.get(role, "")
+        if message.startswith("Failed: "):
+            results[role] = "Not connected (optional): " + message[len("Failed: "):]
     return results

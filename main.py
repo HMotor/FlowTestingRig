@@ -1,5 +1,5 @@
 """Application entry point for the flow-testing rig."""
-
+# To build,use: .\.venv\Scripts\pyinstaller.exe --name FlowRig --windowed --icon assets\flow_checker.ico --add-data "assets;assets" --recursive-copy-metadata nidaqmx --noconfirm main.py
 import sys
 
 from PySide6.QtGui import QFont, QIcon

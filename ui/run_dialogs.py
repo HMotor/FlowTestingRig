@@ -234,7 +234,7 @@ class PastRunsDialog(QDialog):
                 continue  # not a run file
             logged = 0
             for row in result.rows:
-                if row.mass_flow_slpm is not None or row.temperature_1_c is not None:
+                if row.logged:
                     logged += 1
             text = (
                 f"{result.blade_id}     {result.started_at.strftime(STARTED_FORMAT)}"

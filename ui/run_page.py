@@ -27,6 +27,7 @@ from ui.run_panel import RunPanel
 from ui.styles import style_plot
 
 PLOT_HISTORY_SECONDS = 30
+NOT_CONNECTED_TEXT = "Not connected"
 
 
 class RunPage(QWidget):
@@ -130,6 +131,7 @@ class RunPage(QWidget):
             card_layout.addWidget(label)
             card_layout.addWidget(value)
             card_layout.addWidget(unit_label)
+            card_layout.addStretch(1)   # keep labels aligned when a value is smaller
             readings_grid.addWidget(card, index // 4, index % 4)
             self._readout_values[key] = value
         page_layout.addWidget(readings_frame)
@@ -187,22 +189,35 @@ class RunPage(QWidget):
         self._readout_values["abs_voltage"].setText(
             f"{sample.absolute_voltage_v:.4f}"
         )
-        self._readout_values["temperature_1"].setText(
-            f"{sample.temperature_1_c:.2f}"
-        )
-        self._readout_values["temperature_2"].setText(
-            f"{sample.temperature_2_c:.2f}"
-        )
-        if math.isfinite(sample.mass_flow_slpm):
+        for key, value in (
+            ("temperature_1", sample.temperature_1_c),
+            ("temperature_2", sample.temperature_2_c),
+        ):
+            if value is None:
+                self._set_readout(key, NOT_CONNECTED_TEXT, connected=False)
+            else:
+                self._set_readout(key, f"{value:.2f}")
+        if sample.mass_flow_slpm is None:
+            self._set_readout("mass_flow", NOT_CONNECTED_TEXT, connected=False)
+        elif math.isfinite(sample.mass_flow_slpm):
             mass_flow = round(sample.mass_flow_slpm, 1)
             if mass_flow == 0:
                 mass_flow = 0.0  # avoid showing "-0.0" from noise around zero flow
-            self._readout_values["mass_flow"].setText(f"{mass_flow:.1f}")
+            self._set_readout("mass_flow", f"{mass_flow:.1f}")
         else:
-            self._readout_values["mass_flow"].setText("--")  # invalid calibration
+            self._set_readout("mass_flow", "--")  # invalid calibration
         self._update_pressure_ratios()
         self._update_plot(sample)
         self._run_panel.update_sample(sample)
+
+    def _set_readout(self, key: str, text: str, connected: bool = True) -> None:
+        """Set a readout; 'Not connected' is drawn smaller and muted (styles.py)."""
+        label = self._readout_values[key]
+        label.setText(text)
+        if label.property("notConnected") != (not connected):
+            label.setProperty("notConnected", not connected)
+            label.style().unpolish(label)
+            label.style().polish(label)
 
     def _show_sensor(self, sensor: str) -> None:
         """Switch the active-sensor selector (and plot) to the run's sensor."""

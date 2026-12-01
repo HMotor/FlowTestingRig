@@ -42,9 +42,9 @@ class LoggedPoint:
     timestamp: datetime
     differential_voltage_v: float
     absolute_voltage_v: float
-    temperature_1_c: float
-    temperature_2_c: float
-    mass_flow_slpm: float
+    temperature_1_c: float | None   # None: not connected
+    temperature_2_c: float | None
+    mass_flow_slpm: float | None
 
 
 @dataclass

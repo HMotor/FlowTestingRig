@@ -12,12 +12,14 @@ from processing.live_data import EMA_TAU_SECONDS, LiveDataProcessor
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
-def raw_sample(seconds: float, flow_v: float, diff_v: float = 1.0) -> SensorSample:
+def raw_sample(
+    seconds: float, flow_v: float | None, diff_v: float = 1.0, temp_c: float | None = 21.0
+) -> SensorSample:
     return SensorSample(
         timestamp=START + timedelta(seconds=seconds),
         differential_voltage_v=diff_v,
         absolute_voltage_v=5.0,
-        temperature_1_c=21.0,
+        temperature_1_c=temp_c,
         temperature_2_c=22.0,
         mass_flow_voltage_v=flow_v,
     )
@@ -76,6 +78,16 @@ class LiveDataProcessorTests(unittest.TestCase):
         self.assertTrue(math.isnan(processed.mass_flow_slpm))
         self.assertAlmostEqual(processed.differential_voltage_v, 1.0)
 
+
+    def test_flow_meter_not_connected(self) -> None:
+        processor = LiveDataProcessor(deepcopy(DEFAULT_SETTINGS))
+        processed = processor.process(raw_sample(0.0, None, temp_c=None))
+        self.assertIsNone(processed.mass_flow_slpm)
+        self.assertIsNone(processed.temperature_1_c)
+        self.assertEqual(processed.differential_voltage_v, 1.0)
+        # Reconnected: the flow EMA starts fresh from the new value.
+        processed = processor.process(raw_sample(0.1, 0.5))
+        self.assertAlmostEqual(processed.mass_flow_slpm, 100.0)
 
 if __name__ == "__main__":
     unittest.main()

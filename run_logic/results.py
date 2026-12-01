@@ -31,6 +31,7 @@ COLUMNS = (
     "Mass flow [SLPM]",
 )
 STARTED_FORMAT = "%Y-%m-%d %H:%M:%S"
+NOT_CONNECTED = "-"   # a logged step whose T1, T2 or mass flow had no reading
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,11 @@ class ResultRow:
     temperature_1_c: float | None
     temperature_2_c: float | None
     mass_flow_slpm: float | None
+
+    @property
+    def logged(self) -> bool:
+        """A logged step always has the active sensor's voltage."""
+        return self.absolute_voltage_v is not None or self.differential_voltage_v is not None
 
 
 @dataclass(frozen=True)
@@ -83,16 +89,21 @@ def result_from_session(session: RunSession) -> RunResult:
     )
 
 
-def _format(value: float | None, decimals: int) -> str:
+def _format(value: float | None, decimals: int, missing: str = "") -> str:
     if value is None or not math.isfinite(value):
-        return ""
+        return missing
     return f"{value:.{decimals}f}"
 
 
 def table_cells(result: RunResult) -> list[list[str]]:
-    """The results table as text, one list per row, in COLUMNS order."""
+    """The results table as text, one list per row, in COLUMNS order.
+
+    Steps not logged are left blank. On a logged step, a T1, T2 or mass flow
+    with no reading (not connected) is shown as NOT_CONNECTED.
+    """
     table = []
     for row in result.rows:
+        missing = NOT_CONNECTED if row.logged else ""
         table.append(
             [
                 str(row.step),
@@ -100,9 +111,9 @@ def table_cells(result: RunResult) -> list[list[str]]:
                 f"{result.ambient_pressure_mbar:g}",
                 _format(row.absolute_voltage_v, 3),
                 _format(row.differential_voltage_v, 3),
-                _format(row.temperature_1_c, 2),
-                _format(row.temperature_2_c, 2),
-                _format(row.mass_flow_slpm, 1),
+                _format(row.temperature_1_c, 2, missing),
+                _format(row.temperature_2_c, 2, missing),
+                _format(row.mass_flow_slpm, 1, missing),
             ]
         )
     return table
@@ -156,7 +167,7 @@ def save_csv(result: RunResult, folder: Path) -> Path:
 
 def _optional_float(text: str) -> float | None:
     text = text.strip()
-    if not text:
+    if not text or text == NOT_CONNECTED:
         return None
     return float(text)
 

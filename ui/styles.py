@@ -174,6 +174,11 @@ def application_stylesheet(dark_mode: bool = False) -> str:
             font-size: 25pt;
             font-weight: 700;
         }}
+        QLabel#readoutValue[notConnected="true"] {{
+            color: {muted};
+            font-size: 16pt;
+            font-weight: 600;
+        }}
         QStatusBar {{
             color: {text};
             background: {surface};

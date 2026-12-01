@@ -228,8 +228,22 @@ class MainWindow(QMainWindow):
                     f"Sample rate: {1.0 / average_interval:.1f} S/s"
                 )
         self._previous_sample_time = sample.timestamp
-        self._connection_status.setText(
-            f"Connection: OK ({self._data_source.name})"
+        missing = [
+            name
+            for name, value in (
+                ("T1", sample.temperature_1_c),
+                ("T2", sample.temperature_2_c),
+                ("Mass flow", sample.mass_flow_voltage_v),
+            )
+            if value is None
+        ]
+        status = f"Connection: OK ({self._data_source.name})"
+        if missing:
+            status += f"  -  not connected: {', '.join(missing)}"
+        self._connection_status.setText(status)
+        reasons = dict(getattr(self._data_source, "not_connected", {}))
+        self._connection_status.setToolTip(
+            "\n".join(f"{role}: {reason}" for role, reason in reasons.items())
         )
         if self._last_error:
             self._last_error = ""

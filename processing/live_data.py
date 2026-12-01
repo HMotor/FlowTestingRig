@@ -31,9 +31,10 @@ class ProcessedSample:
     timestamp: datetime
     differential_voltage_v: float  # EMA
     absolute_voltage_v: float      # EMA
-    temperature_1_c: float
-    temperature_2_c: float
-    mass_flow_slpm: float          # screen SLPM, EMA; NaN if no valid calibration
+    temperature_1_c: float | None  # None: not connected
+    temperature_2_c: float | None  # None: not connected
+    mass_flow_slpm: float | None   # screen SLPM, EMA; NaN if no valid calibration,
+                                   # None if the flow meter is not connected
 
 
 class LiveDataProcessor:
@@ -56,7 +57,10 @@ class LiveDataProcessor:
         self._ema_absolute_v: float | None = None
 
     def process(self, sample: SensorSample) -> ProcessedSample:
-        screen_mass_flow = self._screen_mass_flow(sample.mass_flow_voltage_v)
+        if sample.mass_flow_voltage_v is None:
+            screen_mass_flow = None
+        else:
+            screen_mass_flow = self._screen_mass_flow(sample.mass_flow_voltage_v)
 
         if self._previous_time is None:
             alpha = 1.0  # first sample: the EMA starts at the sample itself
@@ -73,14 +77,14 @@ class LiveDataProcessor:
         self._ema_absolute_v = _ema_step(
             self._ema_absolute_v, sample.absolute_voltage_v, alpha
         )
-        if math.isfinite(screen_mass_flow):
+        if screen_mass_flow is not None and math.isfinite(screen_mass_flow):
             self._ema_mass_flow = _ema_step(self._ema_mass_flow, screen_mass_flow, alpha)
             mass_flow = self._ema_mass_flow
         else:
-            # No usable calibration: report no value and restart this EMA once
-            # the calibration is valid again.
+            # Not connected (None) or no usable calibration (NaN): report that
+            # and restart this EMA once a value is available again.
             self._ema_mass_flow = None
-            mass_flow = math.nan
+            mass_flow = screen_mass_flow
 
         return ProcessedSample(
             timestamp=sample.timestamp,
