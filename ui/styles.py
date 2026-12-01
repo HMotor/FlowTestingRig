@@ -247,6 +247,10 @@ def application_stylesheet(dark_mode: bool = False) -> str:
             color: {accent};
             background: {selected};
         }}
+        QCheckBox {{
+            color: {text};
+            spacing: 8px;
+        }}
         QCheckBox#themeToggle {{
             color: {text};
             spacing: 10px;

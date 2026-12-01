@@ -4,32 +4,37 @@ Feed every processed live sample to RunSession.process(). It works through
 the planned steps in order:
 
 * Capture: once the active sensor's (EMA-smoothed) voltage comes within
-  CAPTURE_TOLERANCE_FRACTION of the target, it must first stay there for
-  CAPTURE_SETTLE_SECONDS (nothing is recorded yet), then for a further
-  CAPTURE_HOLD_SECONDS while samples are recorded. Leaving the band at any
+  capture_tolerance_fraction of the target, it must first stay there for
+  settle_seconds (nothing is recorded yet), then for a further
+  hold_seconds while samples are recorded. Leaving the band at any
   point restarts both. The recorded sample whose voltage is closest to the
   target is logged (both voltages, T1, T2, mass flow).
 * Manual logging: with auto_log off, nothing is captured automatically.
-  start_manual_log() records for CAPTURE_HOLD_SECONDS straight away, with no
+  start_manual_log() records for hold_seconds straight away, with no
   settle time and no tolerance check, then logs the recorded sample closest
   to the target in the same way.
 * Swap gates: where the next step uses the other pressure sensor, the tube has
   to be moved by hand. That step is held back until the newly connected
-  sensor's voltage has changed by SENSOR_SWAP_JUMP_V from its value when the
+  sensor's voltage has changed by swap_jump_v from its value when the
   previous step was logged, or until the gate is overridden by hand.
+
+The numbers come from RunParameters (run_logic.parameters), set on the
+Settings page. The CAPTURE_* constants below are only their defaults.
 """
 
 from dataclasses import dataclass
 from datetime import datetime
 
 from processing.live_data import ProcessedSample
+from run_logic.parameters import DEFAULT_PARAMETERS, RunParameters
 from run_logic.sequence import ABSOLUTE, DIFFERENTIAL, PlannedStep
 
-CAPTURE_TOLERANCE_FRACTION = 0.001   # within 0.1 % of the target voltage
-CAPTURE_SETTLE_SECONDS = 1.0         # ... first for this long (not recorded)
-CAPTURE_HOLD_SECONDS = 3.0           # ... then recorded continuously for this long
-SENSOR_SWAP_JUMP_V = 1.0             # voltage change that shows a tube swap
-MAX_SAMPLE_GAP_SECONDS = 1.0         # a longer gap in the data restarts a hold
+# Defaults only; a session uses its own RunParameters.
+CAPTURE_TOLERANCE_FRACTION = DEFAULT_PARAMETERS.capture_tolerance_fraction
+CAPTURE_SETTLE_SECONDS = DEFAULT_PARAMETERS.settle_seconds
+CAPTURE_HOLD_SECONDS = DEFAULT_PARAMETERS.hold_seconds
+SENSOR_SWAP_JUMP_V = DEFAULT_PARAMETERS.swap_jump_v
+MAX_SAMPLE_GAP_SECONDS = DEFAULT_PARAMETERS.max_sample_gap_seconds
 
 PENDING = "pending"
 CURRENT = "current"
@@ -80,8 +85,10 @@ class RunSession:
         steps: list[PlannedStep],
         started_at: datetime,
         auto_log: bool = True,
+        parameters: RunParameters = DEFAULT_PARAMETERS,
     ) -> None:
         self.blade_id = blade_id
+        self.parameters = parameters
         self.auto_log = auto_log    # False: steps are only logged by start_manual_log()
         self.ambient_pressure_mbar = ambient_pressure_mbar
         self.steps = list(steps)
@@ -171,6 +178,12 @@ class RunSession:
             gate.status = GATE_OVERRIDDEN
             self._reset_hold()
 
+    def set_parameters(self, parameters: RunParameters) -> None:
+        """Use new run parameters from now on (restarts any capture)."""
+        self.parameters = parameters
+        self._manual_recording = False
+        self._reset_hold()
+
     def set_auto_log(self, enabled: bool) -> None:
         """Switch between automatic and manual logging (cancels any capture)."""
         self.auto_log = enabled
@@ -190,7 +203,7 @@ class RunSession:
         gap = False
         if self._previous_time is not None:
             seconds = (sample.timestamp - self._previous_time).total_seconds()
-            gap = seconds > MAX_SAMPLE_GAP_SECONDS
+            gap = seconds > self.parameters.max_sample_gap_seconds
         self._previous_time = sample.timestamp
 
         step = self.current_step
@@ -213,7 +226,7 @@ class RunSession:
             return False
 
         deviation = abs(self.live_voltage_v - step.target_voltage_v)
-        if deviation > CAPTURE_TOLERANCE_FRACTION * abs(step.target_voltage_v):
+        if deviation > self.parameters.capture_tolerance_fraction * abs(step.target_voltage_v):
             self._reset_hold()
             return False
 
@@ -222,10 +235,10 @@ class RunSession:
         if self._settle_start is None:
             self._settle_start = sample.timestamp
         settled = (sample.timestamp - self._settle_start).total_seconds()
-        if settled < CAPTURE_SETTLE_SECONDS:
+        if settled < self.parameters.settle_seconds:
             self.settle_seconds = settled
             return False
-        self.settle_seconds = CAPTURE_SETTLE_SECONDS
+        self.settle_seconds = self.parameters.settle_seconds
         return self._record(sample)
 
     # ----- internals -----------------------------------------------------
@@ -234,7 +247,7 @@ class RunSession:
         self._hold_samples.append(sample)
         first_time = self._hold_samples[0].timestamp
         self.hold_seconds = (sample.timestamp - first_time).total_seconds()
-        if self.hold_seconds < CAPTURE_HOLD_SECONDS:
+        if self.hold_seconds < self.parameters.hold_seconds:
             return False
         self._log_current_step(sample)
         return True
@@ -245,7 +258,7 @@ class RunSession:
             gate.baseline_v = voltage
         gate.status = GATE_WAITING
         gate.change_v = abs(voltage - gate.baseline_v)
-        if gate.change_v >= SENSOR_SWAP_JUMP_V:
+        if gate.change_v >= self.parameters.swap_jump_v:
             gate.status = GATE_DETECTED
 
     def _log_current_step(self, latest_sample: ProcessedSample) -> None:

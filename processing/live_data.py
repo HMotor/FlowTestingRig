@@ -2,7 +2,7 @@
 
 Every raw sample goes through these steps, in order:
 
-1. Mass flow: voltage -> signal SLPM (voltage x 200)
+1. Mass flow: voltage -> signal SLPM (voltage x the meter scale, 200 by default)
                -> screen SLPM (two-part mass-flow calibration from the
                   settings, see calibration.curve.fit_two_part).
 2. Exponential moving average (EMA) of the screen SLPM and of both pressure
@@ -19,6 +19,7 @@ from typing import Any
 from acquisition.data_source import SensorSample
 from calibration.curve import fit_two_part, points_from_settings
 from calibration.pressure import mass_flow_slpm
+from run_logic.parameters import parameters_from_settings
 
 # Time constant tau [s] of the EMA. Larger = smoother but slower to follow.
 EMA_TAU_SECONDS = 1.5
@@ -98,7 +99,8 @@ class LiveDataProcessor:
     def _screen_mass_flow(self, voltage_v: float) -> float:
         """Voltage -> signal SLPM -> screen SLPM. NaN if not possible."""
         try:
-            signal_slpm = mass_flow_slpm(voltage_v)
+            scale = parameters_from_settings(self._settings).mass_flow_slpm_per_v
+            signal_slpm = mass_flow_slpm(voltage_v, scale)
             calibration = fit_two_part(
                 points_from_settings(self._settings["calibrations"]["mass_flow"])
             )

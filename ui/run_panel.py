@@ -24,24 +24,18 @@ from PySide6.QtWidgets import (
 from config.settings import results_folder, save_settings
 from processing.live_data import ProcessedSample
 from run_logic.results import result_from_session, save_csv
+from run_logic.parameters import RunParameters, parameters_from_settings
 from run_logic.sequence import SENSOR_NAMES, plan_run
 from run_logic.session import (
-    CAPTURE_HOLD_SECONDS,
-    CAPTURE_SETTLE_SECONDS,
-    CAPTURE_TOLERANCE_FRACTION,
     CURRENT,
     GATE_DETECTED,
     GATE_OVERRIDDEN,
     GATE_WAITING,
     LOGGED,
-    SENSOR_SWAP_JUMP_V,
     RunSession,
 )
 from ui.fine_adjuster import FineAdjusterWindow
 from ui.run_dialogs import NewRunDialog, PastRunsDialog, ResultsDialog
-
-# Deviation (fraction of target) below which the indicator turns amber.
-NEAR_TARGET_FRACTION = 0.1
 
 GREEN = "#2ea043"
 AMBER = "#d29922"
@@ -114,7 +108,7 @@ class RunPanel(QFrame):
         body.addWidget(self._build_indicator(), 2)
         layout.addLayout(body)
 
-        self._show_idle()
+        self.apply_parameters()   # tooltips, then the idle display
 
     # ----- layout --------------------------------------------------------
     def _build_indicator(self) -> QFrame:
@@ -167,20 +161,12 @@ class RunPanel(QFrame):
         # Automatic or manual logging, and the manual "Log point" button.
         log_row = QHBoxLayout()
         self._auto_log_box = QCheckBox("Log automatically")
-        self._auto_log_box.setToolTip(
-            f"Ticked: a step is logged after {CAPTURE_SETTLE_SECONDS:g} s + "
-            f"{CAPTURE_HOLD_SECONDS:g} s within {CAPTURE_TOLERANCE_FRACTION * 100:g} % "
-            "of the target.\n"
-            "Unticked: press Log point to record "
-            f"{CAPTURE_HOLD_SECONDS:g} s straight away."
-        )
         self._auto_log_box.setChecked(bool(self._settings.get("auto_log", True)))
         self._auto_log_box.toggled.connect(self._auto_log_toggled)
         log_row.addWidget(self._auto_log_box)
         log_row.addStretch(1)
         self._log_button = QPushButton("Log point")
         self._log_button.setObjectName("primaryButton")
-        self._log_button.setToolTip(f"Record {CAPTURE_HOLD_SECONDS:g} s now and log this step")
         self._log_button.clicked.connect(self.log_point)
         log_row.addWidget(self._log_button)
         layout.addLayout(log_row)
@@ -253,6 +239,7 @@ class RunPanel(QFrame):
             steps,
             datetime.now(),
             auto_log=self._auto_log_box.isChecked(),
+            parameters=parameters_from_settings(self._settings),
         )
         self._saved_path = None
         self._shown_index = -1
@@ -284,6 +271,28 @@ class RunPanel(QFrame):
             )
         except OSError as error:
             QMessageBox.warning(self, "Run not saved", f"Could not save the run CSV: {error}")
+
+    def _params(self) -> RunParameters:
+        """The current run's parameters, or the saved ones when there is no run."""
+        if self._session is not None:
+            return self._session.parameters
+        return parameters_from_settings(self._settings)
+
+    def apply_parameters(self) -> None:
+        """Settings were saved: use the new run parameters (also mid-run)."""
+        if self._session is not None:
+            self._session.set_parameters(parameters_from_settings(self._settings))
+        params = self._params()
+        self._auto_log_box.setToolTip(
+            f"Ticked: a step is logged after {params.settle_seconds:g} s + "
+            f"{params.hold_seconds:g} s within {params.capture_tolerance_fraction * 100:g} % "
+            "of the target.\n"
+            f"Unticked: press Log point to record {params.hold_seconds:g} s straight away."
+        )
+        self._log_button.setToolTip(f"Record {params.hold_seconds:g} s now and log this step")
+        if self._session is not None:
+            self._build_step_table()   # gate rows show the swap voltage
+        self._refresh()
 
     def _auto_log_toggled(self, enabled: bool) -> None:
         self._settings["auto_log"] = enabled
@@ -336,7 +345,7 @@ class RunPanel(QFrame):
                 )
                 self._table.item(row, 0).setToolTip(
                     f"Detected when the {SENSOR_NAMES[gate.sensor].lower()} sensor's "
-                    f"voltage changes by {SENSOR_SWAP_JUMP_V:g} V"
+                    f"voltage changes by {self._params().swap_jump_v:g} V"
                 )
             else:
                 step = session.steps[index]
@@ -377,7 +386,7 @@ class RunPanel(QFrame):
         if self._session is None:
             return
         if self._adjuster is None:
-            self._adjuster = FineAdjusterWindow(NEAR_TARGET_FRACTION, self.window())
+            self._adjuster = FineAdjusterWindow(self.window())
             self._adjuster.log_point_requested.connect(self.log_point)
         self._adjuster.set_session(self._session)
         self._adjuster.open_window()
@@ -437,15 +446,15 @@ class RunPanel(QFrame):
                 f"(before step {step.number}, PR {step.pressure_ratio:g})"
             )
             self._live_value.setText(f"{gate.change_v:.2f} V")
-            self._target_value.setText(f"{SENSOR_SWAP_JUMP_V:.2f} V")
+            self._target_value.setText(f"{self._params().swap_jump_v:.2f} V")
             self._difference.setText(
                 f"{sensor_name} sensor change since the last step"
             )
             self._hint.setText(
                 "The next step starts when this sensor's voltage has changed by "
-                f"{SENSOR_SWAP_JUMP_V:g} V, or use the manual override."
+                f"{self._params().swap_jump_v:g} V, or use the manual override."
             )
-            self._hold_bar.setValue(round(min(1.0, gate.change_v / SENSOR_SWAP_JUMP_V) * 1000))
+            self._hold_bar.setValue(round(min(1.0, gate.change_v / self._params().swap_jump_v) * 1000))
             self._override_button.setVisible(True)
             self._set_indicator_colour(AMBER)
             return
@@ -468,13 +477,13 @@ class RunPanel(QFrame):
         difference_v = session.live_voltage_v - step.target_voltage_v
         self._live_value.setText(f"{session.live_voltage_v:.4f} V")
         self._difference.setText(f"Difference {difference_v:+.4f} V   ({deviation * 100:+.2f} %)")
-        on_target = abs(deviation) <= CAPTURE_TOLERANCE_FRACTION
+        on_target = abs(deviation) <= self._params().capture_tolerance_fraction
         if session.is_manual_recording:
             self._hint.setText(
                 f"Recording - hold steady  {session.hold_seconds:.1f} / "
-                f"{CAPTURE_HOLD_SECONDS:g} s"
+                f"{self._params().hold_seconds:g} s"
             )
-            self._hold_bar.setValue(round(min(1.0, session.hold_seconds / CAPTURE_HOLD_SECONDS) * 1000))
+            self._hold_bar.setValue(round(min(1.0, session.hold_seconds / self._params().hold_seconds) * 1000))
             self._set_indicator_colour(GREEN if on_target else AMBER)
             return
         if not session.auto_log and on_target:
@@ -486,15 +495,15 @@ class RunPanel(QFrame):
             if session.is_settling:
                 self._hint.setText(
                     f"On target - hold it steady  {session.settle_seconds:.1f} / "
-                    f"{CAPTURE_SETTLE_SECONDS:g} s before recording"
+                    f"{self._params().settle_seconds:g} s before recording"
                 )
                 self._hold_bar.setValue(0)
             else:
                 self._hint.setText(
                     f"Recording - hold steady  {session.hold_seconds:.1f} / "
-                    f"{CAPTURE_HOLD_SECONDS:g} s"
+                    f"{self._params().hold_seconds:g} s"
                 )
-                self._hold_bar.setValue(round(min(1.0, session.hold_seconds / CAPTURE_HOLD_SECONDS) * 1000))
+                self._hold_bar.setValue(round(min(1.0, session.hold_seconds / self._params().hold_seconds) * 1000))
             self._set_indicator_colour(GREEN)
             return
         if difference_v < 0:
@@ -502,7 +511,7 @@ class RunPanel(QFrame):
         else:
             self._hint.setText("Decrease flow  ▼")
         self._hold_bar.setValue(0)
-        if abs(deviation) <= NEAR_TARGET_FRACTION:
+        if abs(deviation) <= self._params().near_target_fraction:
             self._set_indicator_colour(AMBER)
         else:
             self._set_indicator_colour(NEUTRAL)

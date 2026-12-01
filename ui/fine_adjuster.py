@@ -1,6 +1,6 @@
 """Fine adjuster: a wide, game-like gauge for hitting the target voltage exactly.
 
-The gauge spans the near-target band (target +/- near_fraction). The target
+The gauge spans the near-target band (target +/- near_target_fraction). The target
 sits in the middle, the capture zone (where logging happens) is the bright
 band around it, and the live voltage is the glowing marker. The scale is
 square-root shaped so the middle is magnified: small errors near the target
@@ -28,13 +28,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QPushButton, QWidget
 
 from run_logic.sequence import SENSOR_NAMES
-from run_logic.session import (
-    CAPTURE_HOLD_SECONDS,
-    CAPTURE_SETTLE_SECONDS,
-    CAPTURE_TOLERANCE_FRACTION,
-    SENSOR_SWAP_JUMP_V,
-    RunSession,
-)
+from run_logic.parameters import DEFAULT_PARAMETERS, RunParameters
+from run_logic.session import RunSession
 
 FRAME_MS = 30            # redraw interval (about 33 frames per second)
 EASING = 0.3             # how quickly the marker glides to the live value
@@ -93,11 +88,10 @@ class FineAdjusterWindow(QWidget):
 
     log_point_requested = Signal()   # manual mode: LOG POINT pressed
 
-    def __init__(self, near_fraction: float, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Fine adjuster")
         self.setMinimumSize(720, 240)
-        self._near = near_fraction
         self._session: RunSession | None = None
         self._last_index = 0
         self._display = 0.0            # marker position shown (eases to the live one)
@@ -114,9 +108,15 @@ class FineAdjusterWindow(QWidget):
         self._log_button.setStyleSheet(LOG_BUTTON_STYLE)
         self._log_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._log_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # Space is handled below
-        self._log_button.setToolTip(f"Record {CAPTURE_HOLD_SECONDS:g} s now (Space)")
+        self._log_button.setToolTip("Record now and log this step (Space)")
         self._log_button.clicked.connect(self.log_point_requested)
         self._log_button.hide()
+
+    @property
+    def _params(self) -> RunParameters:
+        if self._session is not None:
+            return self._session.parameters
+        return DEFAULT_PARAMETERS
 
     # ----- control -------------------------------------------------------
     def open_window(self) -> None:
@@ -160,7 +160,7 @@ class FineAdjusterWindow(QWidget):
             return
         if session.is_manual_recording:
             self._log_button.setText(
-                f"● REC  {session.hold_seconds:.1f} / {CAPTURE_HOLD_SECONDS:g} s"
+                f"● REC  {session.hold_seconds:.1f} / {self._params.hold_seconds:g} s"
             )
             self._log_button.setEnabled(False)
         else:
@@ -203,7 +203,7 @@ class FineAdjusterWindow(QWidget):
     def _tick(self) -> None:
         self._phase += FRAME_MS / 1000.0
         if self._mode() == "aim":
-            target, _ = gauge_position(self._session.deviation_fraction(), self._near)
+            target, _ = gauge_position(self._session.deviation_fraction(), self._params.near_target_fraction)
             self._display += (target - self._display) * EASING
             self._trail.append(self._display)
         self._update_log_button()
@@ -225,9 +225,9 @@ class FineAdjusterWindow(QWidget):
                 painter,
                 f"SWAP THE TUBE TO THE {SENSOR_NAMES[gate.sensor].upper()} SENSOR",
                 f"Then step {step.number}: PR {step.pressure_ratio:g}.   Detected at a "
-                f"{SENSOR_SWAP_JUMP_V:g} V change ({gate.change_v:.2f} V so far), "
+                f"{self._params.swap_jump_v:g} V change ({gate.change_v:.2f} V so far), "
                 "or use the manual override on the Run page.",
-                min(1.0, gate.change_v / SENSOR_SWAP_JUMP_V),
+                min(1.0, gate.change_v / self._params.swap_jump_v),
             )
         elif mode == "complete":
             self._paint_background(painter, DONE_GREEN)
@@ -286,9 +286,9 @@ class FineAdjusterWindow(QWidget):
     def _paint_aim(self, painter: QPainter, session: RunSession) -> None:
         step = session.current_step
         deviation = session.deviation_fraction()
-        position, off_scale = gauge_position(deviation, self._near)
-        capture_position = math.sqrt(min(CAPTURE_TOLERANCE_FRACTION / self._near, 1.0))
-        on_target = abs(deviation) <= CAPTURE_TOLERANCE_FRACTION
+        position, off_scale = gauge_position(deviation, self._params.near_target_fraction)
+        capture_position = math.sqrt(min(self._params.capture_tolerance_fraction / self._params.near_target_fraction, 1.0))
+        on_target = abs(deviation) <= self._params.capture_tolerance_fraction
         width = self.width()
         height = self.height()
         margin = 22.0
@@ -354,11 +354,11 @@ class FineAdjusterWindow(QWidget):
         )
 
         # Tick marks and percentage labels (labels skipped where they would crowd).
-        fractions = [f for f in TICK_FRACTIONS if f < self._near] + [self._near]
+        fractions = [f for f in TICK_FRACTIONS if f < self._params.near_target_fraction] + [self._params.near_target_fraction]
         for sign in (-1, 1):
             last_label_x = centre
             for fraction in fractions:
-                x = centre + sign * math.sqrt(fraction / self._near) * half
+                x = centre + sign * math.sqrt(fraction / self._params.near_target_fraction) * half
                 painter.setPen(QPen(QColor(255, 255, 255, 170), 2))
                 painter.drawLine(
                     QPointF(x, track_top + track_height - 9), QPointF(x, track_top + track_height)
@@ -442,7 +442,7 @@ class FineAdjusterWindow(QWidget):
             self._paint_hold_it_steady(painter, session, left, right, bottom_band, width)
             return
         if recording:
-            fraction = min(1.0, session.hold_seconds / CAPTURE_HOLD_SECONDS)
+            fraction = min(1.0, session.hold_seconds / self._params.hold_seconds)
             bar = QRectF(left, bottom_band - 2, right - left, 8)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(0, 0, 0, 110))
@@ -452,7 +452,7 @@ class FineAdjusterWindow(QWidget):
             blink = "●" if math.sin(self._phase * 8.0) > -0.3 else "  "
             hint = (
                 f"{blink}  RECORDING  -  HOLD STEADY   {session.hold_seconds:.1f} / "
-                f"{CAPTURE_HOLD_SECONDS:g} s"
+                f"{self._params.hold_seconds:g} s"
             )
         elif on_target:
             hint = "ON TARGET   -   PRESS LOG POINT  (SPACE)"
@@ -474,8 +474,8 @@ class FineAdjusterWindow(QWidget):
         width: float,
     ) -> None:
         """Settle time before recording: a pulsing call-out and a shrinking fuse."""
-        remaining = max(0.0, CAPTURE_SETTLE_SECONDS - session.settle_seconds)
-        fraction = remaining / CAPTURE_SETTLE_SECONDS
+        remaining = max(0.0, self._params.settle_seconds - session.settle_seconds)
+        fraction = remaining / max(self._params.settle_seconds, 1e-9)
         # Fuse bar that burns down from both ends towards the middle.
         centre = (left + right) / 2
         half = (right - left) / 2 * fraction

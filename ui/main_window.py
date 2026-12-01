@@ -26,6 +26,7 @@ from acquisition.nidaqmx_source import NidaqmxDataSource
 from acquisition.worker import AcquisitionWorker, ConnectionTestWorker
 from config.app_config import APP_NAME, APP_VERSION, WINDOW_MINIMUM_SIZE, WINDOW_SIZE
 from config.settings import DEFAULT_SETTINGS, save_settings
+from run_logic.parameters import parameters_from_settings
 from processing.live_data import LiveDataProcessor
 from ui.pages import ExplanationsPage
 from ui.run_page import RunPage
@@ -121,7 +122,7 @@ class MainWindow(QMainWindow):
                 self._settings_page = SettingsPage(self._settings)
                 page = self._settings_page
             else:
-                self._explanations_page = ExplanationsPage()
+                self._explanations_page = ExplanationsPage(parameters_from_settings(self._settings))
                 page = self._explanations_page
             self._page_stack.addWidget(page)
 
@@ -292,6 +293,8 @@ class MainWindow(QMainWindow):
             self._on_acquisition_error(str(error))
 
     def _on_settings_saved(self) -> None:
+        self._run_page.apply_parameters()
+        self._explanations_page.set_parameters(parameters_from_settings(self._settings))
         task_settings = self._settings.get("daq_tasks", {})
         if task_settings == self._active_task_settings:
             return

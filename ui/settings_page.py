@@ -8,6 +8,7 @@ from typing import Any
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -35,6 +36,12 @@ from calibration.curve import (
     points_from_settings,
 )
 from config.settings import default_results_folder, save_settings
+from run_logic.parameters import (
+    DEFAULT_PARAMETERS,
+    PARAMETER_FIELDS,
+    RunParameters,
+    parameters_from_settings,
+)
 from ui.styles import style_plot
 
 TASK_FIELDS = (
@@ -334,6 +341,7 @@ class SettingsPage(QWidget):
         self._settings = settings
         self._task_inputs: dict[str, tuple[QLineEdit, QLineEdit]] = {}
         self._calibration_editors: list[CalibrationEditor] = []
+        self._parameter_inputs: dict[str, QDoubleSpinBox] = {}
 
         # The scroll area is transparent and inset slightly from the page frame,
         # so the frame's rounded corners and background show as on the Run page.
@@ -365,6 +373,7 @@ class SettingsPage(QWidget):
         body_layout.addWidget(self._build_calibration_card())
         body_layout.addWidget(self._build_mass_flow_card())
         body_layout.addWidget(self._build_results_card())
+        body_layout.addWidget(self._build_parameters_card())
 
         footer = QHBoxLayout()
         self._save_status = QLabel("")
@@ -457,6 +466,78 @@ class SettingsPage(QWidget):
         if folder:
             self._results_folder.setText(folder)
 
+    def _build_parameters_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(22, 18, 22, 20)
+        layout.setSpacing(12)
+        heading = QLabel("Run parameters")
+        heading.setObjectName("sectionTitle")
+        hint = QLabel(
+            "The numbers that control logging, tube-swap detection and the displays. "
+            "They take effect when you press Save settings, including on a run in "
+            "progress (any recording under way restarts)."
+        )
+        hint.setObjectName("placeholderText")
+        hint.setWordWrap(True)
+        layout.addWidget(heading)
+        layout.addWidget(hint)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        for column, text in enumerate(("Parameter", "Value", "Default", "What it does")):
+            header = QLabel(text)
+            header.setObjectName("settingsGridHeader")
+            grid.addWidget(header, 0, column)
+        current = parameters_from_settings(self._settings)
+        for row, field in enumerate(PARAMETER_FIELDS, start=1):
+            name = QLabel(field.label)
+            name.setObjectName("settingsRowLabel")
+            spin = QDoubleSpinBox()
+            spin.setDecimals(field.decimals)
+            spin.setRange(field.minimum, field.maximum)
+            spin.setSingleStep(field.step)
+            spin.setSuffix(f" {field.unit}")
+            spin.setKeyboardTracking(False)
+            spin.setMinimumWidth(150)
+            spin.setValue(getattr(current, field.key) * field.scale)
+            default_value = getattr(DEFAULT_PARAMETERS, field.key) * field.scale
+            default = QLabel(f"{default_value:g} {field.unit}")
+            default.setObjectName("placeholderText")
+            help_text = QLabel(field.help)
+            help_text.setObjectName("placeholderText")
+            help_text.setWordWrap(True)
+            grid.addWidget(name, row, 0)
+            grid.addWidget(spin, row, 1)
+            grid.addWidget(default, row, 2)
+            grid.addWidget(help_text, row, 3)
+            self._parameter_inputs[field.key] = spin
+        grid.setColumnStretch(3, 1)
+        layout.addLayout(grid)
+
+        restore = QPushButton("Restore defaults")
+        restore.setToolTip("Put every run parameter back to its default (then press Save settings)")
+        restore.clicked.connect(self._restore_parameter_defaults)
+        restore_row = QHBoxLayout()
+        restore_row.addWidget(restore)
+        restore_row.addStretch(1)
+        layout.addLayout(restore_row)
+        return card
+
+    def _restore_parameter_defaults(self) -> None:
+        for field in PARAMETER_FIELDS:
+            value = getattr(DEFAULT_PARAMETERS, field.key) * field.scale
+            self._parameter_inputs[field.key].setValue(value)
+        self._save_status.setText("Run parameters reset to defaults - press Save settings to keep them.")
+
+    def _read_parameter_inputs(self) -> dict[str, float]:
+        values = {}
+        for field in PARAMETER_FIELDS:
+            values[field.key] = self._parameter_inputs[field.key].value() / field.scale
+        return RunParameters(**values).to_settings()
+
     def _build_mass_flow_card(self) -> QFrame:
         card = QFrame()
         card.setObjectName("settingsCard")
@@ -541,6 +622,7 @@ class SettingsPage(QWidget):
                 return
         self._settings["daq_tasks"] = self._read_task_inputs()
         self._settings["results_folder"] = self._results_folder.text().strip()
+        self._settings["run_parameters"] = self._read_parameter_inputs()
         try:
             saved_path = save_settings(self._settings)
         except OSError as error:

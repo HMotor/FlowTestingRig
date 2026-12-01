@@ -5,7 +5,7 @@ import math
 MASS_FLOW_SLPM_PER_VOLT = 200.0
 
 
-def mass_flow_slpm(voltage_v: float) -> float:
+def mass_flow_slpm(voltage_v: float, slpm_per_volt: float = MASS_FLOW_SLPM_PER_VOLT) -> float:
     """Convert the mass-flow meter's analogue voltage to signal SLPM.
 
     (The live data then converts signal SLPM to screen SLPM with the mass-flow
@@ -13,7 +13,7 @@ def mass_flow_slpm(voltage_v: float) -> float:
     """
     if not math.isfinite(voltage_v):
         raise ValueError("Mass-flow voltage must be a finite number.")
-    return voltage_v * MASS_FLOW_SLPM_PER_VOLT
+    return voltage_v * slpm_per_volt
 
 
 def differential_pressure_mbar(

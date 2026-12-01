@@ -8,12 +8,16 @@ from typing import Any
 
 from PySide6.QtCore import QStandardPaths
 
+from run_logic.parameters import DEFAULT_PARAMETERS
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "dark_mode": False,
     "ambient_pressure_mbar": 1013.25,
     "active_pressure_sensor": "differential",
     # Run steps: True = logged automatically on target, False = "Log point" button.
     "auto_log": True,
+    # Capture, swap and display numbers (Settings > Run parameters).
+    "run_parameters": DEFAULT_PARAMETERS.to_settings(),
     # Folder for run CSVs; empty means the default (see results_folder()).
     "results_folder": "",
     "daq_tasks": {
@@ -138,6 +142,12 @@ def _merge_settings(defaults: dict[str, Any], saved: dict[str, Any]) -> dict[str
             ):
                 raise ValueError(f"Setting {key!r} must be a number or null.")
             merged[key] = value
+        elif (
+            isinstance(default_value, float)
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+        ):
+            merged[key] = float(value)   # e.g. 3 written by hand for 3.0
         elif not isinstance(value, type(default_value)):
             raise ValueError(f"Setting {key!r} has an invalid value type.")
         else:

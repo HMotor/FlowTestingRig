@@ -27,7 +27,7 @@ from ui.run_panel import RunPanel
 from ui.styles import style_plot
 
 PLOT_HISTORY_SECONDS = 30
-NOT_CONNECTED_TEXT = "Not connected"
+NOT_CONNECTED_TEXT = "Not detected"
 
 
 class RunPage(QWidget):
@@ -209,6 +209,10 @@ class RunPage(QWidget):
         self._update_pressure_ratios()
         self._update_plot(sample)
         self._run_panel.update_sample(sample)
+
+    def apply_parameters(self) -> None:
+        """Settings were saved: pass the new run parameters to the run panel."""
+        self._run_panel.apply_parameters()
 
     def _set_readout(self, key: str, text: str, connected: bool = True) -> None:
         """Set a readout; 'Not connected' is drawn smaller and muted (styles.py)."""
