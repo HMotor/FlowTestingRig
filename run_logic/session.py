@@ -4,7 +4,7 @@ Feed every processed live sample to RunSession.process(). It works through
 the planned steps in order:
 
 * Capture: once the active sensor's (EMA-smoothed) voltage comes within
-  capture_tolerance_fraction of the target, it must first stay there for
+  its PR's logging tolerance of the target, it must first stay there for
   settle_seconds (nothing is recorded yet), then for a further
   hold_seconds while samples are recorded. Leaving the band at any
   point restarts both. The recorded sample whose voltage is closest to the
@@ -19,7 +19,8 @@ the planned steps in order:
   previous step was logged, or until the gate is overridden by hand.
 
 The numbers come from RunParameters (run_logic.parameters), set on the
-Settings page. The CAPTURE_* constants below are only their defaults.
+Settings page. The CAPTURE_* constants below are only their defaults
+(the logging tolerance is per PR: see RunParameters.tolerance_for).
 """
 
 from dataclasses import dataclass
@@ -30,7 +31,6 @@ from run_logic.parameters import DEFAULT_PARAMETERS, RunParameters
 from run_logic.sequence import ABSOLUTE, DIFFERENTIAL, PlannedStep
 
 # Defaults only; a session uses its own RunParameters.
-CAPTURE_TOLERANCE_FRACTION = DEFAULT_PARAMETERS.capture_tolerance_fraction
 CAPTURE_SETTLE_SECONDS = DEFAULT_PARAMETERS.settle_seconds
 CAPTURE_HOLD_SECONDS = DEFAULT_PARAMETERS.hold_seconds
 SENSOR_SWAP_JUMP_V = DEFAULT_PARAMETERS.swap_jump_v
@@ -131,6 +131,14 @@ class RunSession:
         return gate
 
     @property
+    def tolerance_fraction(self) -> float:
+        """Logging tolerance for the current step's PR (fraction of target)."""
+        step = self.current_step
+        if step is None:
+            return self.parameters.tolerance_for(0.0)
+        return self.parameters.tolerance_for(step.pressure_ratio)
+
+    @property
     def is_manual_recording(self) -> bool:
         return self._manual_recording
 
@@ -226,7 +234,7 @@ class RunSession:
             return False
 
         deviation = abs(self.live_voltage_v - step.target_voltage_v)
-        if deviation > self.parameters.capture_tolerance_fraction * abs(step.target_voltage_v):
+        if deviation > self.tolerance_fraction * abs(step.target_voltage_v):
             self._reset_hold()
             return False
 

@@ -287,8 +287,9 @@ class FineAdjusterWindow(QWidget):
         step = session.current_step
         deviation = session.deviation_fraction()
         position, off_scale = gauge_position(deviation, self._params.near_target_fraction)
-        capture_position = math.sqrt(min(self._params.capture_tolerance_fraction / self._params.near_target_fraction, 1.0))
-        on_target = abs(deviation) <= self._params.capture_tolerance_fraction
+        tolerance = session.tolerance_fraction
+        capture_position = math.sqrt(min(tolerance / self._params.near_target_fraction, 1.0))
+        on_target = abs(deviation) <= tolerance
         width = self.width()
         height = self.height()
         margin = 22.0
@@ -322,7 +323,7 @@ class FineAdjusterWindow(QWidget):
         self._text(
             painter,
             QRectF(0, margin + 38, width, 24),
-            f"{deviation * 100:+.3f} %",
+            f"{deviation * 100:+.3f} %      (±{session.tolerance_fraction * 100:g} %)",
             13,
             colour=QColor(255, 255, 255, 220),
         )

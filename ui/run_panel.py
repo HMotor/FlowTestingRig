@@ -168,12 +168,19 @@ class RunPanel(QFrame):
         self._log_button = QPushButton("Log point")
         self._log_button.setObjectName("primaryButton")
         self._log_button.clicked.connect(self.log_point)
+        # Keep the button's space when it is hidden, so ticking the box never
+        # moves the row up or down.
+        policy = self._log_button.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self._log_button.setSizePolicy(policy)
         log_row.addWidget(self._log_button)
-        layout.addLayout(log_row)
 
         self._override_button = QPushButton("Manual override: tube has been swapped")
         self._override_button.clicked.connect(self._override_gate)
         layout.addWidget(self._override_button)
+        # The logging row sits halfway between the bar and the Fine adjuster button.
+        layout.addStretch(1)
+        layout.addLayout(log_row)
         layout.addStretch(1)
 
         self._adjuster_button = QPushButton("Fine adjuster")
@@ -285,8 +292,8 @@ class RunPanel(QFrame):
         params = self._params()
         self._auto_log_box.setToolTip(
             f"Ticked: a step is logged after {params.settle_seconds:g} s + "
-            f"{params.hold_seconds:g} s within {params.capture_tolerance_fraction * 100:g} % "
-            "of the target.\n"
+            f"{params.hold_seconds:g} s within the step's logging tolerance "
+            "of the target (set per PR in Settings).\n"
             f"Unticked: press Log point to record {params.hold_seconds:g} s straight away."
         )
         self._log_button.setToolTip(f"Record {params.hold_seconds:g} s now and log this step")
@@ -372,6 +379,8 @@ class RunPanel(QFrame):
     def _show_idle(self) -> None:
         self._table.setRowCount(0)
         self._step_title.setText("No run in progress")
+        self._live_caption.setText("Live")
+        self._target_caption.setText("Target")
         self._live_value.setText("--")
         self._target_value.setText("--")
         self._difference.setText("")
@@ -422,6 +431,8 @@ class RunPanel(QFrame):
 
         if session.is_complete:
             self._step_title.setText(f"Run complete: all {len(session.steps)} steps logged")
+            self._live_caption.setText("Live")
+            self._target_caption.setText("Target")
             self._live_value.setText("--")
             self._target_value.setText("--")
             self._difference.setText("")
@@ -439,7 +450,9 @@ class RunPanel(QFrame):
             self._target_caption.setText("Needed")
         else:
             self._live_caption.setText("Live")
-            self._target_caption.setText("Target")
+            self._target_caption.setText(
+                f"Target  (±{session.tolerance_fraction * 100:g} %)"
+            )
         if gate is not None:
             self._step_title.setText(
                 f"Swap the tube to the {SENSOR_NAMES[gate.sensor].lower()} sensor "
@@ -477,7 +490,7 @@ class RunPanel(QFrame):
         difference_v = session.live_voltage_v - step.target_voltage_v
         self._live_value.setText(f"{session.live_voltage_v:.4f} V")
         self._difference.setText(f"Difference {difference_v:+.4f} V   ({deviation * 100:+.2f} %)")
-        on_target = abs(deviation) <= self._params().capture_tolerance_fraction
+        on_target = abs(deviation) <= session.tolerance_fraction
         if session.is_manual_recording:
             self._hint.setText(
                 f"Recording - hold steady  {session.hold_seconds:.1f} / "

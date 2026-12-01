@@ -38,7 +38,9 @@ from calibration.curve import (
 from config.settings import default_results_folder, save_settings
 from run_logic.parameters import (
     DEFAULT_PARAMETERS,
+    DEFAULT_TOLERANCE_BY_PR,
     PARAMETER_FIELDS,
+    TOLERANCE_LIMITS_PERCENT,
     RunParameters,
     parameters_from_settings,
 )
@@ -342,6 +344,7 @@ class SettingsPage(QWidget):
         self._task_inputs: dict[str, tuple[QLineEdit, QLineEdit]] = {}
         self._calibration_editors: list[CalibrationEditor] = []
         self._parameter_inputs: dict[str, QDoubleSpinBox] = {}
+        self._tolerance_inputs: dict[str, QDoubleSpinBox] = {}   # keyed by PR
 
         # The scroll area is transparent and inset slightly from the page frame,
         # so the frame's rounded corners and background show as on the Run page.
@@ -492,7 +495,36 @@ class SettingsPage(QWidget):
             header.setObjectName("settingsGridHeader")
             grid.addWidget(header, 0, column)
         current = parameters_from_settings(self._settings)
-        for row, field in enumerate(PARAMETER_FIELDS, start=1):
+        row = 1
+        # Logging tolerance: one row per target PR.
+        lowest, highest = TOLERANCE_LIMITS_PERCENT
+        for index, (pr, default_fraction) in enumerate(DEFAULT_TOLERANCE_BY_PR.items()):
+            name = QLabel(f"Logging tolerance, PR {pr}")
+            name.setObjectName("settingsRowLabel")
+            spin = QDoubleSpinBox()
+            spin.setDecimals(3)
+            spin.setRange(lowest, highest)
+            spin.setSingleStep(0.005)
+            spin.setSuffix(" %")
+            spin.setKeyboardTracking(False)
+            spin.setMinimumWidth(150)
+            spin.setValue(current.tolerance_by_pr[pr] * 100)
+            default = QLabel(f"{default_fraction * 100:g} %")
+            default.setObjectName("placeholderText")
+            help_text = QLabel(
+                "How close to the target voltage counts as on target, for steps at this PR."
+                if index == 0
+                else ""
+            )
+            help_text.setObjectName("placeholderText")
+            help_text.setWordWrap(True)
+            grid.addWidget(name, row, 0)
+            grid.addWidget(spin, row, 1)
+            grid.addWidget(default, row, 2)
+            grid.addWidget(help_text, row, 3)
+            self._tolerance_inputs[pr] = spin
+            row += 1
+        for row, field in enumerate(PARAMETER_FIELDS, start=row):
             name = QLabel(field.label)
             name.setObjectName("settingsRowLabel")
             spin = QDoubleSpinBox()
@@ -527,13 +559,19 @@ class SettingsPage(QWidget):
         return card
 
     def _restore_parameter_defaults(self) -> None:
+        for pr, fraction in DEFAULT_TOLERANCE_BY_PR.items():
+            self._tolerance_inputs[pr].setValue(fraction * 100)
         for field in PARAMETER_FIELDS:
             value = getattr(DEFAULT_PARAMETERS, field.key) * field.scale
             self._parameter_inputs[field.key].setValue(value)
         self._save_status.setText("Run parameters reset to defaults - press Save settings to keep them.")
 
     def _read_parameter_inputs(self) -> dict[str, float]:
-        values = {}
+        values = {
+            "tolerance_by_pr": {
+                pr: spin.value() / 100 for pr, spin in self._tolerance_inputs.items()
+            }
+        }
         for field in PARAMETER_FIELDS:
             values[field.key] = self._parameter_inputs[field.key].value() / field.scale
         return RunParameters(**values).to_settings()

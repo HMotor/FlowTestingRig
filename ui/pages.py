@@ -21,6 +21,7 @@ V = "<i>V</i>"
 V_TARGET = "<i>V</i><sub>target</sub>"
 V_FLOW = "<i>V</i><sub>flow</sub>"
 Q = "<i>Q</i>"
+EPS_PR = "<i>&epsilon;</i><sub>PR</sub>"
 M_D = "<i>m</i><sub>d</sub>"
 C_D = "<i>c</i><sub>d</sub>"
 M_A = "<i>m</i><sub>a</sub>"
@@ -201,7 +202,16 @@ def build_sections(params: RunParameters) -> tuple:
             "Logging a test point",
             [
                 ("equation", (f"|{V}{MINUS}{V_TARGET}|", "&nbsp;&nbsp;&le;&nbsp;&nbsp;",
-                              f"{params.capture_tolerance_fraction:g}{DOT}{V_TARGET}")),
+                              f"{EPS_PR}{DOT}{V_TARGET}")),
+                (
+                    "text",
+                    f"{EPS_PR} &nbsp;is the logging tolerance for the step's target PR: "
+                    + ",&nbsp;&nbsp; ".join(
+                        f"PR&nbsp;{pr}&nbsp;&rarr;&nbsp;{fraction * 100:g}&nbsp;%"
+                        for pr, fraction in params.tolerance_by_pr.items()
+                    )
+                    + ".",
+                ),
                 (
                     "text",
                     f"Automatic logging (Log automatically ticked): once this holds, it must "
@@ -238,9 +248,9 @@ def build_sections(params: RunParameters) -> tuple:
                 ),
                 (
                     "text",
-                    "All of these numbers (tolerance, settle time, recording time, data gap "
-                    "limit, tube-swap change, near-target band and the mass flow meter "
-                    "scale) are set in Settings, under Run parameters.",
+                    "All of these numbers (the tolerance for each PR, settle time, recording "
+                    "time, data gap limit, tube-swap change, near-target band and the mass "
+                    "flow meter scale) are set in Settings, under Run parameters.",
                 ),
             ],
         ),

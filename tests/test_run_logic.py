@@ -16,11 +16,11 @@ from run_logic.results import (
     save_csv,
     to_tsv,
 )
+from run_logic.parameters import DEFAULT_TOLERANCE_BY_PR
 from run_logic.sequence import ABSOLUTE, DIFFERENTIAL, plan_run, validate_ambient_pressure
 from run_logic.session import (
     CAPTURE_HOLD_SECONDS,
     CAPTURE_SETTLE_SECONDS,
-    CAPTURE_TOLERANCE_FRACTION,
     GATE_DETECTED,
     GATE_OVERRIDDEN,
     GATE_WAITING,
@@ -30,7 +30,8 @@ from run_logic.session import (
 
 P_A = 1013.25
 START = datetime(2026, 11, 28, 10, 0, 0, tzinfo=timezone.utc)
-# Offsets as fractions of the capture tolerance, so the tests follow its value.
+# Offsets as fractions of the strictest PR tolerance, so they hold for every step.
+CAPTURE_TOLERANCE_FRACTION = min(DEFAULT_TOLERANCE_BY_PR.values())
 INSIDE = 0.4 * CAPTURE_TOLERANCE_FRACTION
 EDGE = 0.8 * CAPTURE_TOLERANCE_FRACTION
 

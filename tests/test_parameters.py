@@ -12,6 +12,8 @@ from config.settings import DEFAULT_SETTINGS, load_settings, save_settings
 from processing.live_data import LiveDataProcessor, ProcessedSample
 from run_logic.parameters import (
     DEFAULT_PARAMETERS,
+    DEFAULT_TOLERANCE_BY_PR,
+    FALLBACK_TOLERANCE_FRACTION,
     PARAMETER_FIELDS,
     RunParameters,
     parameters_from_settings,
@@ -26,7 +28,11 @@ class ParameterSettingsTests(unittest.TestCase):
     def test_defaults_are_the_original_values(self) -> None:
         params = parameters_from_settings(deepcopy(DEFAULT_SETTINGS))
         self.assertEqual(params, DEFAULT_PARAMETERS)
-        self.assertEqual(params.capture_tolerance_fraction, 0.001)
+        self.assertEqual(
+            params.tolerance_by_pr,
+            {"1.1": 0.0012, "1.2": 0.0011, "1.4": 0.0010, "1.6": 0.0009,
+             "1.68": 0.00085, "1.8": 0.0008},
+        )
         self.assertEqual(params.settle_seconds, 1.0)
         self.assertEqual(params.hold_seconds, 3.0)
         self.assertEqual(params.max_sample_gap_seconds, 1.0)
@@ -35,7 +41,7 @@ class ParameterSettingsTests(unittest.TestCase):
         self.assertEqual(params.mass_flow_slpm_per_v, 200.0)
 
     def test_every_parameter_has_a_settings_field(self) -> None:
-        keys = {field.key for field in PARAMETER_FIELDS}
+        keys = {field.key for field in PARAMETER_FIELDS} | {"tolerance_by_pr"}
         self.assertEqual(keys, set(DEFAULT_PARAMETERS.to_settings()))
         for field in PARAMETER_FIELDS:
             shown_default = getattr(DEFAULT_PARAMETERS, field.key) * field.scale
@@ -46,16 +52,16 @@ class ParameterSettingsTests(unittest.TestCase):
             "run_parameters": {
                 "hold_seconds": 5,              # whole number is fine
                 "settle_seconds": "two",        # not a number
-                "capture_tolerance_fraction": -1.0,   # outside the allowed range
+                "tolerance_by_pr": {"1.1": -1.0, "1.8": 0.0009},   # 1.1 out of range
                 "swap_jump_v": float("nan"),
             }
         }
         params = parameters_from_settings(settings)
         self.assertEqual(params.hold_seconds, 5.0)
         self.assertEqual(params.settle_seconds, DEFAULT_PARAMETERS.settle_seconds)
-        self.assertEqual(
-            params.capture_tolerance_fraction, DEFAULT_PARAMETERS.capture_tolerance_fraction
-        )
+        self.assertEqual(params.tolerance_by_pr["1.1"], DEFAULT_TOLERANCE_BY_PR["1.1"])
+        self.assertEqual(params.tolerance_by_pr["1.8"], 0.0009)
+        self.assertEqual(params.tolerance_by_pr["1.4"], DEFAULT_TOLERANCE_BY_PR["1.4"])
         self.assertEqual(params.swap_jump_v, DEFAULT_PARAMETERS.swap_jump_v)
         self.assertEqual(params.near_target_fraction, DEFAULT_PARAMETERS.near_target_fraction)
 
@@ -95,7 +101,7 @@ class SessionUsesParametersTests(unittest.TestCase):
 
     def test_custom_tolerance_and_times(self) -> None:
         params = RunParameters(
-            capture_tolerance_fraction=0.01, settle_seconds=0.0, hold_seconds=1.0
+            tolerance_by_pr={"1.1": 0.01}, settle_seconds=0.0, hold_seconds=1.0
         )
         session = self.make_session(params)
         target = session.current_step.target_voltage_v
@@ -104,6 +110,23 @@ class SessionUsesParametersTests(unittest.TestCase):
         self.assertFalse(self.feed(session, target * 1.005, 0.9, clock))
         self.assertTrue(self.feed(session, target * 1.005, 0.4, clock))
         self.assertEqual(session.current_index, 1)
+
+    def test_each_pr_uses_its_own_tolerance(self) -> None:
+        params = RunParameters(settle_seconds=0.0, hold_seconds=1.0)
+        self.assertEqual(params.tolerance_for(1.68), 0.00085)
+        self.assertEqual(params.tolerance_for(1.4), 0.0010)
+        self.assertEqual(params.tolerance_for(2.5), FALLBACK_TOLERANCE_FRACTION)
+        clock = [0.0]
+        # Step 1 is PR 1.1 (0.12 %): 0.11 % off is on target and logs.
+        session = self.make_session(params)
+        self.assertAlmostEqual(session.tolerance_fraction, 0.0012)
+        target = session.current_step.target_voltage_v
+        self.assertTrue(self.feed(session, target * 1.0011, 1.3, clock))
+        # Step 2 is PR 1.2 (0.11 %): 0.115 % off is outside and never logs.
+        self.assertAlmostEqual(session.tolerance_fraction, 0.0011)
+        target = session.current_step.target_voltage_v
+        self.assertFalse(self.feed(session, target * 1.00115, 3.0, clock))
+        self.assertTrue(self.feed(session, target * 1.0010, 1.3, clock))
 
     def test_changing_parameters_mid_run_restarts_recording(self) -> None:
         session = self.make_session(DEFAULT_PARAMETERS)

@@ -70,7 +70,7 @@ class RunPage(QWidget):
         page_layout.addWidget(subtitle)
 
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("Ambient pressure p_a"))
+        controls.addWidget(QLabel("Last ambient pressure p_a"))
         self._ambient_pressure = QDoubleSpinBox()
         self._ambient_pressure.setObjectName("ambientPressure")
         self._ambient_pressure.setDecimals(2)

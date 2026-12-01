@@ -2,6 +2,8 @@
 
 import pyqtgraph as pg
 
+from config.app_config import resource_path
+
 
 def style_plot(plot: pg.PlotWidget, dark_mode: bool) -> None:
     """Match a pyqtgraph plot's background and axes to the colour theme."""
@@ -29,6 +31,8 @@ def application_stylesheet(dark_mode: bool = False) -> str:
         border = "#35404e"
         accent = "#68a7ff"
         selected = "#2d415d"
+        box_fill = "#2a3341"           # unticked tick-box square
+        tick_image = "check_dark.svg"  # dark tick on the light-blue accent
         # Results and calibration tables: the default highlight is too dark
         # to see on the dark table, so use clearly lighter colours.
         table_highlight = """
@@ -52,7 +56,10 @@ def application_stylesheet(dark_mode: bool = False) -> str:
         border = "#e1e7ee"
         accent = "#1769aa"
         selected = "#eaf3fb"
+        box_fill = "#ffffff"
+        tick_image = "check_white.svg"
 
+    tick_url = resource_path(f"assets/{tick_image}").as_posix()
     return f"""
         QMainWindow, QWidget#appRoot {{
             background: {window};
@@ -250,6 +257,24 @@ def application_stylesheet(dark_mode: bool = False) -> str:
         QCheckBox {{
             color: {text};
             spacing: 8px;
+        }}
+        QCheckBox::indicator {{
+            width: 16px;
+            height: 16px;
+            border: 2px solid {muted};
+            border-radius: 4px;
+            background: {box_fill};
+        }}
+        QCheckBox::indicator:hover {{
+            border-color: {accent};
+        }}
+        QCheckBox::indicator:checked {{
+            border-color: {accent};
+            background: {accent};
+            image: url("{tick_url}");
+        }}
+        QCheckBox::indicator:disabled {{
+            border-color: {border};
         }}
         QCheckBox#themeToggle {{
             color: {text};
