@@ -6,13 +6,16 @@ band around it, and the live voltage is the glowing marker. The scale is
 square-root shaped so the middle is magnified: small errors near the target
 move the marker a lot, big errors far out move it less. The background goes
 from red at the edges to green at the target.
+
+With automatic logging off, a LOG POINT button (or the Space bar) in the
+top right starts the manual recording, the same as the Run page's button.
 """
 
 import math
 import time
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -22,7 +25,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from run_logic.sequence import SENSOR_NAMES
 from run_logic.session import (
@@ -37,6 +40,20 @@ FRAME_MS = 30            # redraw interval (about 33 frames per second)
 EASING = 0.3             # how quickly the marker glides to the live value
 TRAIL_LENGTH = 22        # number of ghost positions behind the marker
 FLASH_SECONDS = 1.6      # "STEP LOGGED" celebration time
+LOG_BUTTON_SIZE = (190, 44)   # px, top-right corner
+LOG_BUTTON_STYLE = """
+QPushButton {
+    color: white; background: rgba(0, 0, 0, 120);
+    border: 2px solid rgba(255, 255, 255, 200); border-radius: 12px;
+    font-family: Bahnschrift, 'Segoe UI'; font-size: 13pt; font-weight: 700;
+}
+QPushButton:hover { background: rgba(255, 255, 255, 60); }
+QPushButton:pressed { background: rgba(255, 255, 255, 110); }
+QPushButton:disabled {
+    color: rgba(255, 255, 255, 200); background: rgba(200, 30, 30, 150);
+    border-color: rgba(255, 255, 255, 120);
+}
+"""
 TICK_FRACTIONS = (0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
 
 WHITE = QColor(255, 255, 255)
@@ -74,6 +91,8 @@ def game_font(point_size: float, bold: bool = True) -> QFont:
 class FineAdjusterWindow(QWidget):
     """Separate window, placed across the bottom of the screen."""
 
+    log_point_requested = Signal()   # manual mode: LOG POINT pressed
+
     def __init__(self, near_fraction: float, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Fine adjuster")
@@ -90,6 +109,14 @@ class FineAdjusterWindow(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(FRAME_MS)
         self._timer.timeout.connect(self._tick)
+
+        self._log_button = QPushButton("LOG POINT", self)
+        self._log_button.setStyleSheet(LOG_BUTTON_STYLE)
+        self._log_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._log_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # Space is handled below
+        self._log_button.setToolTip(f"Record {CAPTURE_HOLD_SECONDS:g} s now (Space)")
+        self._log_button.clicked.connect(self.log_point_requested)
+        self._log_button.hide()
 
     # ----- control -------------------------------------------------------
     def open_window(self) -> None:
@@ -125,6 +152,33 @@ class FineAdjusterWindow(QWidget):
             self._trail.clear()
             self._last_index = session.current_index
 
+    def _update_log_button(self) -> None:
+        session = self._session
+        manual = session is not None and not session.auto_log and self._mode() == "aim"
+        self._log_button.setVisible(manual)
+        if not manual:
+            return
+        if session.is_manual_recording:
+            self._log_button.setText(
+                f"● REC  {session.hold_seconds:.1f} / {CAPTURE_HOLD_SECONDS:g} s"
+            )
+            self._log_button.setEnabled(False)
+        else:
+            self._log_button.setText("LOG POINT")
+            self._log_button.setEnabled(session.can_log_manually)
+
+    def resizeEvent(self, event) -> None:
+        width, height = LOG_BUTTON_SIZE
+        self._log_button.setGeometry(self.width() - width - 18, 14, width, height)
+        super().resizeEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            if self._log_button.isVisible() and self._log_button.isEnabled():
+                self.log_point_requested.emit()
+            return
+        super().keyPressEvent(event)
+
     def showEvent(self, event) -> None:
         self._timer.start()
         super().showEvent(event)
@@ -152,6 +206,7 @@ class FineAdjusterWindow(QWidget):
             target, _ = gauge_position(self._session.deviation_fraction(), self._near)
             self._display += (target - self._display) * EASING
             self._trail.append(self._display)
+        self._update_log_button()
         self.update()
 
     # ----- drawing -------------------------------------------------------
@@ -249,9 +304,11 @@ class FineAdjusterWindow(QWidget):
             13,
             Qt.AlignmentFlag.AlignLeft,
         )
+        # The LOG POINT button takes the top-right corner: target moves below it.
+        target_top = margin + 36 if self._log_button.isVisible() else margin - 4
         self._text(
             painter,
-            QRectF(width * 0.66 - margin, margin - 4, width * 0.34, 34),
+            QRectF(width * 0.66 - margin, target_top, width * 0.34, 34),
             f"TARGET  {step.target_voltage_v:.4f} V",
             13,
             Qt.AlignmentFlag.AlignRight,
@@ -378,10 +435,13 @@ class FineAdjusterWindow(QWidget):
             painter.drawEllipse(QPointF(marker_x, middle_y), ring, ring)
 
         # Bottom: settle / recording progress when on target, otherwise which way to turn.
-        if on_target and session.is_settling:
+        recording = session.is_manual_recording or (
+            session.auto_log and on_target and not session.is_settling
+        )
+        if session.auto_log and on_target and session.is_settling:
             self._paint_hold_it_steady(painter, session, left, right, bottom_band, width)
             return
-        if on_target:
+        if recording:
             fraction = min(1.0, session.hold_seconds / CAPTURE_HOLD_SECONDS)
             bar = QRectF(left, bottom_band - 2, right - left, 8)
             painter.setPen(Qt.PenStyle.NoPen)
@@ -394,6 +454,8 @@ class FineAdjusterWindow(QWidget):
                 f"{blink}  RECORDING  -  HOLD STEADY   {session.hold_seconds:.1f} / "
                 f"{CAPTURE_HOLD_SECONDS:g} s"
             )
+        elif on_target:
+            hint = "ON TARGET   -   PRESS LOG POINT  (SPACE)"
         elif deviation < 0:
             hint = "▲   INCREASE FLOW"
         else:

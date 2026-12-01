@@ -12,6 +12,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "dark_mode": False,
     "ambient_pressure_mbar": 1013.25,
     "active_pressure_sensor": "differential",
+    # Run steps: True = logged automatically on target, False = "Log point" button.
+    "auto_log": True,
     # Folder for run CSVs; empty means the default (see results_folder()).
     "results_folder": "",
     "daq_tasks": {

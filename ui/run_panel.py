@@ -7,6 +7,7 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config.settings import results_folder
+from config.settings import results_folder, save_settings
 from processing.live_data import ProcessedSample
 from run_logic.results import result_from_session, save_csv
 from run_logic.sequence import SENSOR_NAMES, plan_run
@@ -163,6 +164,27 @@ class RunPanel(QFrame):
         self._hold_bar.setFixedHeight(10)
         layout.addWidget(self._hold_bar)
 
+        # Automatic or manual logging, and the manual "Log point" button.
+        log_row = QHBoxLayout()
+        self._auto_log_box = QCheckBox("Log automatically")
+        self._auto_log_box.setToolTip(
+            f"Ticked: a step is logged after {CAPTURE_SETTLE_SECONDS:g} s + "
+            f"{CAPTURE_HOLD_SECONDS:g} s within {CAPTURE_TOLERANCE_FRACTION * 100:g} % "
+            "of the target.\n"
+            "Unticked: press Log point to record "
+            f"{CAPTURE_HOLD_SECONDS:g} s straight away."
+        )
+        self._auto_log_box.setChecked(bool(self._settings.get("auto_log", True)))
+        self._auto_log_box.toggled.connect(self._auto_log_toggled)
+        log_row.addWidget(self._auto_log_box)
+        log_row.addStretch(1)
+        self._log_button = QPushButton("Log point")
+        self._log_button.setObjectName("primaryButton")
+        self._log_button.setToolTip(f"Record {CAPTURE_HOLD_SECONDS:g} s now and log this step")
+        self._log_button.clicked.connect(self.log_point)
+        log_row.addWidget(self._log_button)
+        layout.addLayout(log_row)
+
         self._override_button = QPushButton("Manual override: tube has been swapped")
         self._override_button.clicked.connect(self._override_gate)
         layout.addWidget(self._override_button)
@@ -226,7 +248,11 @@ class RunPanel(QFrame):
             QMessageBox.warning(self, "Targets outside calibration range", "\n\n".join(warnings))
 
         self._session = RunSession(
-            dialog.blade_id, dialog.ambient_pressure_mbar, steps, datetime.now()
+            dialog.blade_id,
+            dialog.ambient_pressure_mbar,
+            steps,
+            datetime.now(),
+            auto_log=self._auto_log_box.isChecked(),
         )
         self._saved_path = None
         self._shown_index = -1
@@ -258,6 +284,21 @@ class RunPanel(QFrame):
             )
         except OSError as error:
             QMessageBox.warning(self, "Run not saved", f"Could not save the run CSV: {error}")
+
+    def _auto_log_toggled(self, enabled: bool) -> None:
+        self._settings["auto_log"] = enabled
+        try:
+            save_settings(self._settings)
+        except OSError:
+            pass  # only the remembered tick is lost
+        if self._session is not None:
+            self._session.set_auto_log(enabled)
+        self._refresh()
+
+    def log_point(self) -> None:
+        """Manual mode: record the current step now (also used by the Fine adjuster)."""
+        if self._session is not None and self._session.start_manual_log():
+            self._refresh()
 
     def _override_gate(self) -> None:
         if self._session is not None:
@@ -329,6 +370,7 @@ class RunPanel(QFrame):
         self._hold_bar.setValue(0)
         self._override_button.setVisible(False)
         self._adjuster_button.setEnabled(False)  # needs a run (Blade ID and p_a)
+        self._update_log_button()
         self._set_indicator_colour(NEUTRAL)
 
     def _open_adjuster(self) -> None:
@@ -336,8 +378,20 @@ class RunPanel(QFrame):
             return
         if self._adjuster is None:
             self._adjuster = FineAdjusterWindow(NEAR_TARGET_FRACTION, self.window())
+            self._adjuster.log_point_requested.connect(self.log_point)
         self._adjuster.set_session(self._session)
         self._adjuster.open_window()
+
+    def _update_log_button(self) -> None:
+        session = self._session
+        manual = not self._auto_log_box.isChecked()
+        self._log_button.setVisible(manual)
+        if session is not None and session.is_manual_recording:
+            self._log_button.setText("Recording…")   # seconds are shown in the hint
+            self._log_button.setEnabled(False)
+        else:
+            self._log_button.setText("Log point")
+            self._log_button.setEnabled(session is not None and session.can_log_manually)
 
     def _refresh(self) -> None:
         session = self._session
@@ -348,6 +402,7 @@ class RunPanel(QFrame):
         if self._adjuster is not None:
             self._adjuster.set_session(session)
         self._refresh_table()
+        self._update_log_button()
 
         # Show the sensor the next voltage reading comes from.
         if session.current_index != self._shown_index:
@@ -413,7 +468,21 @@ class RunPanel(QFrame):
         difference_v = session.live_voltage_v - step.target_voltage_v
         self._live_value.setText(f"{session.live_voltage_v:.4f} V")
         self._difference.setText(f"Difference {difference_v:+.4f} V   ({deviation * 100:+.2f} %)")
-        if abs(deviation) <= CAPTURE_TOLERANCE_FRACTION:
+        on_target = abs(deviation) <= CAPTURE_TOLERANCE_FRACTION
+        if session.is_manual_recording:
+            self._hint.setText(
+                f"Recording - hold steady  {session.hold_seconds:.1f} / "
+                f"{CAPTURE_HOLD_SECONDS:g} s"
+            )
+            self._hold_bar.setValue(round(min(1.0, session.hold_seconds / CAPTURE_HOLD_SECONDS) * 1000))
+            self._set_indicator_colour(GREEN if on_target else AMBER)
+            return
+        if not session.auto_log and on_target:
+            self._hint.setText("On target - press Log point when ready")
+            self._hold_bar.setValue(0)
+            self._set_indicator_colour(GREEN)
+            return
+        if on_target:
             if session.is_settling:
                 self._hint.setText(
                     f"On target - hold it steady  {session.settle_seconds:.1f} / "

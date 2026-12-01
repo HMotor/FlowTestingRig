@@ -176,6 +176,67 @@ class CaptureTests(unittest.TestCase):
         self.assertAlmostEqual(session.points[0].mass_flow_slpm, 77.0)
 
 
+class ManualLogTests(unittest.TestCase):
+    """Auto-log off: steps are logged only with the Log point button."""
+
+    def manual_session(self) -> tuple[RunSession, Feeder]:
+        session = RunSession("B1", P_A, planned_steps(), START, auto_log=False)
+        return session, Feeder(session)
+
+    def test_nothing_is_logged_automatically(self) -> None:
+        session, feeder = self.manual_session()
+        self.assertFalse(feeder.hold_on_target())
+        self.assertFalse(feeder.feed(10.0))
+        self.assertEqual(session.current_index, 0)
+        self.assertTrue(session.can_log_manually)
+
+    def test_log_point_records_hold_time_without_settle_or_tolerance(self) -> None:
+        session, feeder = self.manual_session()
+        target = session.current_step.target_voltage_v
+        feeder.diff_v = target * 1.05            # 5 % off: well outside the band
+        feeder.feed(0.5)
+        self.assertTrue(session.start_manual_log())
+        self.assertTrue(session.is_manual_recording)
+        self.assertFalse(session.can_log_manually)
+        self.assertFalse(feeder.feed(CAPTURE_HOLD_SECONDS - 0.2, flow=40.0))
+        feeder.diff_v = target * 1.01            # closest reading in the recording
+        self.assertFalse(feeder.feed(0.1, flow=55.0))
+        feeder.diff_v = target * 1.05
+        self.assertTrue(feeder.feed(0.3, flow=40.0))   # about 3 s, no settle time
+        self.assertEqual(session.current_index, 1)
+        self.assertFalse(session.is_manual_recording)
+        self.assertAlmostEqual(session.points[0].mass_flow_slpm, 55.0)
+
+    def test_log_point_needs_manual_mode_and_live_data(self) -> None:
+        session = RunSession("B1", P_A, planned_steps(), START)   # auto
+        Feeder(session).feed(0.2)
+        self.assertFalse(session.start_manual_log())
+        session, _feeder = self.manual_session()
+        self.assertFalse(session.start_manual_log())   # no live data yet
+
+    def test_log_point_waits_for_tube_swap(self) -> None:
+        session, feeder = self.manual_session()
+        for _ in range(4):
+            feeder.feed(0.2)
+            self.assertTrue(session.start_manual_log())
+            self.assertTrue(feeder.feed(CAPTURE_HOLD_SECONDS + 0.2))
+        self.assertIsNotNone(session.waiting_gate)
+        self.assertFalse(session.start_manual_log())
+        session.override_gate()
+        self.assertTrue(session.start_manual_log())
+
+    def test_switching_mode_cancels_a_recording(self) -> None:
+        session, feeder = self.manual_session()
+        feeder.feed(0.2)
+        session.start_manual_log()
+        feeder.feed(1.0)
+        session.set_auto_log(True)
+        self.assertFalse(session.is_manual_recording)
+        self.assertEqual(session.hold_seconds, 0.0)
+        # Back in auto mode the normal settle + hold applies.
+        self.assertTrue(feeder.hold_on_target())
+
+
 class SwapGateTests(unittest.TestCase):
     def run_first_four_steps(self) -> tuple[RunSession, Feeder]:
         session = RunSession("B1", P_A, planned_steps(), START)

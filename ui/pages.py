@@ -216,6 +216,13 @@ SECTIONS = (
             ),
             (
                 "text",
+                "With Log automatically unticked, nothing is logged on its own: press "
+                f"Log point (or LOG POINT / Space in the Fine adjuster) to record "
+                f"{CAPTURE_HOLD_SECONDS:g} s straight away, with no settle time and no "
+                "tolerance check. The reading closest to the target is logged as above.",
+            ),
+            (
+                "text",
                 f"After a tube swap, the next step waits until the newly connected "
                 f"sensor's voltage has changed by {SENSOR_SWAP_JUMP_V:g} V, or the manual "
                 "override is pressed.",

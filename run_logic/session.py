@@ -9,6 +9,10 @@ the planned steps in order:
   CAPTURE_HOLD_SECONDS while samples are recorded. Leaving the band at any
   point restarts both. The recorded sample whose voltage is closest to the
   target is logged (both voltages, T1, T2, mass flow).
+* Manual logging: with auto_log off, nothing is captured automatically.
+  start_manual_log() records for CAPTURE_HOLD_SECONDS straight away, with no
+  settle time and no tolerance check, then logs the recorded sample closest
+  to the target in the same way.
 * Swap gates: where the next step uses the other pressure sensor, the tube has
   to be moved by hand. That step is held back until the newly connected
   sensor's voltage has changed by SENSOR_SWAP_JUMP_V from its value when the
@@ -75,8 +79,10 @@ class RunSession:
         ambient_pressure_mbar: float,
         steps: list[PlannedStep],
         started_at: datetime,
+        auto_log: bool = True,
     ) -> None:
         self.blade_id = blade_id
+        self.auto_log = auto_log    # False: steps are only logged by start_manual_log()
         self.ambient_pressure_mbar = ambient_pressure_mbar
         self.steps = list(steps)
         self.started_at = started_at
@@ -96,6 +102,7 @@ class RunSession:
         self._settle_start: datetime | None = None
         self._hold_samples: list[ProcessedSample] = []
         self._previous_time: datetime | None = None
+        self._manual_recording = False
 
     # ----- state queries -------------------------------------------------
     @property
@@ -115,6 +122,21 @@ class RunSession:
         if gate is None or gate.passed:
             return None
         return gate
+
+    @property
+    def is_manual_recording(self) -> bool:
+        return self._manual_recording
+
+    @property
+    def can_log_manually(self) -> bool:
+        """Log point is usable: manual mode, a step to log, no swap pending."""
+        return (
+            not self.auto_log
+            and not self._manual_recording
+            and self.current_step is not None
+            and self.waiting_gate is None
+            and self.live_voltage_v is not None
+        )
 
     @property
     def is_settling(self) -> bool:
@@ -149,6 +171,20 @@ class RunSession:
             gate.status = GATE_OVERRIDDEN
             self._reset_hold()
 
+    def set_auto_log(self, enabled: bool) -> None:
+        """Switch between automatic and manual logging (cancels any capture)."""
+        self.auto_log = enabled
+        self._manual_recording = False
+        self._reset_hold()
+
+    def start_manual_log(self) -> bool:
+        """Start recording the current step now. Returns False if not possible."""
+        if not self.can_log_manually:
+            return False
+        self._reset_hold()
+        self._manual_recording = True
+        return True
+
     def process(self, sample: ProcessedSample) -> bool:
         """Use one processed sample. Returns True if a step was logged."""
         gap = False
@@ -169,6 +205,13 @@ class RunSession:
                 self._reset_hold()
                 return False
 
+        if self._manual_recording:
+            if gap:
+                self._reset_hold()   # data dropped out: restart the recording
+            return self._record(sample)
+        if not self.auto_log:
+            return False
+
         deviation = abs(self.live_voltage_v - step.target_voltage_v)
         if deviation > CAPTURE_TOLERANCE_FRACTION * abs(step.target_voltage_v):
             self._reset_hold()
@@ -183,17 +226,19 @@ class RunSession:
             self.settle_seconds = settled
             return False
         self.settle_seconds = CAPTURE_SETTLE_SECONDS
+        return self._record(sample)
 
+    # ----- internals -----------------------------------------------------
+    def _record(self, sample: ProcessedSample) -> bool:
+        """Add a sample to the recording; log the step once it is long enough."""
         self._hold_samples.append(sample)
         first_time = self._hold_samples[0].timestamp
         self.hold_seconds = (sample.timestamp - first_time).total_seconds()
         if self.hold_seconds < CAPTURE_HOLD_SECONDS:
             return False
-
         self._log_current_step(sample)
         return True
 
-    # ----- internals -----------------------------------------------------
     def _update_gate(self, gate: SwapGate, sample: ProcessedSample) -> None:
         voltage = sensor_voltage(sample, gate.sensor)
         if gate.baseline_v is None:
@@ -221,6 +266,7 @@ class RunSession:
             mass_flow_slpm=best.mass_flow_slpm,
         )
         self.current_index += 1
+        self._manual_recording = False
         self._reset_hold()
 
         # If the next step needs a tube swap, start watching for it now, with
